@@ -32,7 +32,8 @@ GitHub Pages serves only the static frontend. Deploy the Node server and MySQL d
 3. In the Node service variables, map `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, and `DB_NAME` to the MySQL service's `MYSQLHOST`, `MYSQLPORT`, `MYSQLUSER`, `MYSQLPASSWORD`, and `MYSQLDATABASE` reference variables. Set `NODE_ENV=production`, `CORS_ORIGIN=https://sandile28206.github.io`, and strong unique `JWT_SECRET` and `ENCRYPTION_KEY` values.
 4. Attach a persistent volume to the Node service at `/app/uploads` and set `UPLOAD_DIR=/app/uploads`.
 5. Run `npm run setup-db` once, then create the administrator with `ADMIN_NAME`, `ADMIN_EMAIL`, and a unique `ADMIN_PASSWORD` (14+ characters) using `npm run create-admin`. Remove `ADMIN_PASSWORD` from the service variables after creation. Do not run `npm run seed` in production.
-6. Generate the Node service's public domain. Set `window.SG_API_BASE` in `public/js/config.js` to that domain (without `/api`) and publish the frontend update. Check `https://<your-domain>/api/health` before using the public site.
+6. In GitHub **Settings → Pages**, set the source to **GitHub Actions**. The included workflow publishes only the `public/` frontend folder.
+7. Generate the Node service's public domain. Set `window.SG_API_BASE` in `public/js/config.js` to that domain (without `/api`) and publish the frontend update. Check `https://<your-domain>/api/health` before using the public site.
 
 ## Demo data
 `npm run seed` is for local development only and creates known demo accounts. It is blocked when `NODE_ENV=production`; never seed demo accounts into a public database. Parents can register through the application.
