@@ -1,0 +1,30 @@
+// Run with the server started: npm start  (then in another terminal) npm test
+const B = process.env.BASE || "http://localhost:3000/api";
+let fails = 0; const ok = (c, m) => { console.log((c ? "PASS " : "FAIL ") + m); if (!c) fails++; };
+const call = async (p, o = {}, t) => { const r = await fetch(B + p, { ...o, headers: { "Content-Type": "application/json", ...(t ? { Authorization: "Bearer " + t } : {}), ...(o.headers || {}) }, body: o.body ? JSON.stringify(o.body) : undefined }); let d = {}; try { d = await r.json(); } catch (e) { } return { s: r.status, d }; };
+(async () => {
+  const health = await call("/health"); ok(health.s === 200 && health.d.status === "ok", "health check confirms database connectivity");
+  const em = "t" + Date.now() + "@parent.test";
+  const reg = await call("/auth/register", { method: "POST", body: { name: "Test Parent", email: em, password: "password123", consent: true } }); ok(reg.s === 200, "parent registers"); const pt = reg.d.token;
+  const noConsent = await call("/auth/register", { method: "POST", body: { name: "X", email: "x" + em, password: "password123", consent: false } }); ok(noConsent.s === 400, "registration without POPIA consent is refused");
+  const l1 = (await call("/auth/login", { method: "POST", body: { email: "owner1@school.za", password: "school123" } })).d.token, l2 = (await call("/auth/login", { method: "POST", body: { email: "owner2@school.za", password: "school123" } })).d.token;
+  ok(l1 && l2, "school owners log in");
+  const admin = (await call("/auth/login", { method: "POST", body: { email: "admin@schoolgate.za", password: "admin123" } })).d.token;
+  ok(!!admin, "super admin logs in");
+  const boot = (await call("/bootstrap", {}, pt)).d, s1 = boot.schools.find(s => s.name.startsWith("Jozi"));
+  const ap = await call("/applications", { method: "POST", body: { schoolId: s1.id, grade: 8, student: { name: "Test Child", dob: "2012-05-01", addr: "1 Test St", prev: "Old School", cur: "7" }, guardian: { name: "Test Parent", phone: "0821234567", email: em, rel: "Mother" } } }, pt); ok(ap.s === 200, "parent creates a draft application");
+  const sub = await call("/applications/" + ap.d.id + "/submit", { method: "POST" }, pt); ok(sub.s === 400, "submit without school report is refused");
+  const b1 = (await call("/bootstrap", {}, l1)).d, b2 = (await call("/bootstrap", {}, l2)).d;
+  const ba = await call("/bootstrap", {}, admin);
+  ok(ba.s === 200 && !ba.d.apps.some(a => a.id == ap.d.id), "admin can list submitted applications without exposing drafts");
+  ok(!b1.apps.some(a => a.id == ap.d.id), "draft applications are hidden from the school");
+  ok(b2.apps.length === 0 || b2.apps.every(a => a.schoolId === b2.me.schoolId), "school 2 only ever receives its own applications");
+  const x = await call("/applications/" + ap.d.id + "/decide", { method: "POST", body: { status: "Qualified" } }, l2); ok(x.s === 404, "school 2 cannot act on school 1's application");
+  const y = await call("/applications/" + ap.d.id + "/comment", { method: "POST", body: { text: "hi" } }, l2); ok(y.s === 404, "school 2 cannot comment on school 1's application");
+  const z = await call("/documents/1/download", {}, l2); ok(z.s === 404 || z.s === 401, "school 2 cannot download school 1's documents");
+  const adminDoc = await call("/documents/999999999/download", {}, admin); ok(adminDoc.s === 404, "admin can access document preview route without bypassing document existence checks");
+  const o = await call("/applications/" + ap.d.id + "/accept", { method: "POST" }, (await call("/auth/register", { method: "POST", body: { name: "Other", email: "o" + em, password: "password123", consent: true } })).d.token); ok(o.s === 404, "another parent cannot touch this application");
+  const sa = await call("/admin/schools/1/status", { method: "POST", body: { status: "suspended" } }, l1); ok(sa.s === 403, "school staff cannot use super-admin endpoints");
+  const sc = await call("/school/settings", { method: "PUT", body: {} }, pt); ok(sc.s === 403, "parents cannot change school settings");
+  console.log(fails ? fails + " test(s) failed" : "All isolation tests passed"); process.exit(fails ? 1 : 0);
+})();
