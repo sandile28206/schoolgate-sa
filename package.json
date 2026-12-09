@@ -8,12 +8,14 @@
     "seed": "node server/seed.js",
     "setup-db": "node server/setup-db.js",
     "create-admin": "node server/create-admin.js",
-    "test": "node server/test-isolation.js"
+    "test": "node server/test-isolation.js",
+    "test:storage": "node server/test-document-storage.js"
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=20"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1188.0",
     "bcryptjs": "^2.4.3",
     "dotenv": "^16.4.5",
     "express": "^4.19.2",

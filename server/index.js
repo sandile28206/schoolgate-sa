@@ -1,13 +1,13 @@
 require("dotenv").config();
 const express = require("express"), mysql = require("mysql2/promise"), bcrypt = require("bcryptjs"), jwt = require("jsonwebtoken");
 const multer = require("multer"), helmet = require("helmet"), rateLimit = require("express-rate-limit");
-const crypto = require("crypto"), path = require("path"), fs = require("fs");
+const crypto = require("crypto"), path = require("path");
+const getDbConfig = require("./db-config"), createDocumentStorage = require("./document-storage");
 
 const SECRET = process.env.JWT_SECRET;
 if (!SECRET || SECRET.length < 24 || !process.env.ENCRYPTION_KEY) { console.error("Set JWT_SECRET (24+ chars) and ENCRYPTION_KEY in .env"); process.exit(1); }
 const KEY = crypto.createHash("sha256").update(process.env.ENCRYPTION_KEY).digest();
-const pool = mysql.createPool({ host: process.env.DB_HOST || "localhost", port: Number(process.env.DB_PORT || 3306), user: process.env.DB_USER || "root", password: process.env.DB_PASSWORD || "",
-  database: process.env.DB_NAME || "schoolgate", waitForConnections: true, connectionLimit: 10, dateStrings: true });
+const pool = mysql.createPool({ ...getDbConfig(), waitForConnections: true, connectionLimit: 10, dateStrings: true });
 
 // ---------- helpers ----------
 const S = x => (x == null ? x : String(x));
@@ -90,9 +90,9 @@ app.use("/api", rateLimit({ windowMs: 15 * 60 * 1000, limit: 600, standardHeader
 const strict = rateLimit({ windowMs: 15 * 60 * 1000, limit: 30, standardHeaders: true, legacyHeaders: false, message: { error: "Too many attempts. Try again later." } });
 app.use(express.static(path.join(__dirname, "..", "public")));
 
-const UP = process.env.UPLOAD_DIR ? path.resolve(process.env.UPLOAD_DIR) : path.join(__dirname, "uploads"); fs.mkdirSync(UP, { recursive: true });
-const upload = multer({ storage: multer.diskStorage({ destination: UP, filename: (q, f, cb) => cb(null, crypto.randomBytes(16).toString("hex")) }), limits: { fileSize: 5 * 1024 * 1024, files: 1 }, fileFilter: (q, f, cb) => cb(null, /\.(pdf|jpe?g|png)$/i.test(f.originalname)) });
-function magic(fp) { const b = Buffer.alloc(4), fd = fs.openSync(fp, "r"); fs.readSync(fd, b, 0, 4, 0); fs.closeSync(fd); const h = b.toString("hex"); return h.startsWith("25504446") ? "application/pdf" : h.startsWith("ffd8ff") ? "image/jpeg" : h === "89504e47" ? "image/png" : null; }
+const documentStorage = createDocumentStorage();
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024, files: 1 }, fileFilter: (q, f, cb) => cb(null, /\.(pdf|jpe?g|png)$/i.test(f.originalname)) });
+function magic(b) { const h = b.subarray(0, 4).toString("hex"); return h.startsWith("25504446") ? "application/pdf" : h.startsWith("ffd8ff") ? "image/jpeg" : h === "89504e47" ? "image/png" : null; }
 
 app.get("/api/health", wrap(async (q, s) => {
   await pool.query("SELECT 1");
@@ -178,17 +178,24 @@ app.post("/api/applications", auth(["parent"]), wrap(async (q, s) => {
 }));
 app.post("/api/applications/:id/documents", auth(["parent"]), upload.single("file"), wrap(async (q, s) => {
   const f = q.file;
+  if (!f) throw bad("Upload a PDF, JPG or PNG up to 5 MB.");
+  const a = await parentApp(q.params.id, q.u.id); if (["Accepted", "Rejected"].includes(a.status)) throw bad("This application is closed.", 409);
+  const mime = magic(f.buffer); if (!mime) throw bad("The file content is not a valid PDF, JPG or PNG.");
+  const kind = clean(q.body.kind, 60); if (!/^[A-Za-z0-9 \-]+$/.test(kind)) throw bad("Invalid document type.");
+  const nm = path.basename(f.originalname).slice(0, 255), [ex] = await pool.query("SELECT id,storage_key FROM application_documents WHERE application_id=? AND kind=?", [a.id, kind]);
+  const key = await documentStorage.save(f.buffer, mime);
   try {
-    if (!f) throw bad("Upload a PDF, JPG or PNG up to 5 MB.");
-    const a = await parentApp(q.params.id, q.u.id); if (["Accepted", "Rejected"].includes(a.status)) throw bad("This application is closed.", 409);
-    const mime = magic(f.path); if (!mime) throw bad("The file content is not a valid PDF, JPG or PNG.");
-    const kind = clean(q.body.kind, 60); if (!/^[A-Za-z0-9 \-]+$/.test(kind)) throw bad("Invalid document type.");
-    const nm = path.basename(f.originalname).slice(0, 255), [ex] = await pool.query("SELECT id,storage_key FROM application_documents WHERE application_id=? AND kind=?", [a.id, kind]);
-    if (ex[0]) { await pool.query('UPDATE application_documents SET original_name=?,storage_key=?,mime_type=?,size_bytes=?,status="Pending verification",uploaded_at=NOW() WHERE id=?', [nm, f.filename, mime, f.size, ex[0].id]); fs.unlink(path.join(UP, ex[0].storage_key), () => { }); }
-    else await pool.query("INSERT INTO application_documents(school_id,application_id,kind,original_name,storage_key,mime_type,size_bytes) VALUES (?,?,?,?,?,?,?)", [a.school_id, a.id, kind, nm, f.filename, mime, f.size]);
-    if (a.status !== "Draft") await notifySchool(a.school_id, "A document was uploaded for " + a.reference_no);
-    s.json({ ok: true });
-  } catch (e) { if (f) fs.unlink(f.path, () => { }); throw e; }
+    if (ex[0]) await pool.query('UPDATE application_documents SET original_name=?,storage_key=?,mime_type=?,size_bytes=?,status="Pending verification",uploaded_at=NOW() WHERE id=?', [nm, key, mime, f.size, ex[0].id]);
+    else await pool.query("INSERT INTO application_documents(school_id,application_id,kind,original_name,storage_key,mime_type,size_bytes) VALUES (?,?,?,?,?,?,?)", [a.school_id, a.id, kind, nm, key, mime, f.size]);
+  } catch (error) {
+    try { await documentStorage.remove(key); } catch (cleanupError) { console.error("Could not remove an unattached uploaded document.", cleanupError); }
+    throw error;
+  }
+  if (ex[0]) {
+    try { await documentStorage.remove(ex[0].storage_key); } catch (error) { console.error("Could not remove the replaced document from storage.", error); }
+  }
+  if (a.status !== "Draft") await notifySchool(a.school_id, "A document was uploaded for " + a.reference_no);
+  s.json({ ok: true });
 }));
 app.post("/api/applications/:id/submit", auth(["parent"]), wrap(async (q, s) => {
   const a = await parentApp(q.params.id, q.u.id); if (a.status !== "Draft") throw bad("Already submitted.", 409);
@@ -205,7 +212,10 @@ app.post("/api/applications/:id/accept", auth(["parent"]), wrap(async (q, s) => 
 app.get("/api/documents/:id/download", auth(["parent", "school", "super"]), wrap(async (q, s) => {
   const [r] = await pool.query("SELECT d.*,a.parent_user_id FROM application_documents d JOIN applications a ON a.id=d.application_id WHERE d.id=?", [parseInt(q.params.id) || 0]), d = r[0];
   if (!d || (q.u.r === "parent" && d.parent_user_id !== q.u.id) || (q.u.r === "school" && (d.school_id !== q.u.sid || !(await can(q.u, ["application.view"]))))) return s.status(404).json({ error: "Document not found" });
-  await audit(q.u, "document.download", "application_documents", d.id, q.ip); s.setHeader("Content-Type", d.mime_type); s.setHeader("X-Content-Type-Options", "nosniff"); s.download(path.join(UP, d.storage_key), d.original_name);
+  const file = await documentStorage.read(d.storage_key);
+  if (!file) return s.status(404).json({ error: "Document not found" });
+  await audit(q.u, "document.download", "application_documents", d.id, q.ip);
+  s.setHeader("Content-Type", d.mime_type); s.setHeader("X-Content-Type-Options", "nosniff"); s.attachment(d.original_name); s.send(file);
 }));
 
 // --- school staff ---

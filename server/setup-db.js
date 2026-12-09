@@ -2,19 +2,13 @@ require("dotenv").config();
 const fs = require("fs");
 const path = require("path");
 const mysql = require("mysql2/promise");
+const getDbConfig = require("./db-config");
 
-const config = {
-  host: process.env.DB_HOST || "localhost",
-  port: Number(process.env.DB_PORT || 3306),
-  user: process.env.DB_USER || "root",
-  password: process.env.DB_PASSWORD || "",
-  multipleStatements: true
-};
 const database = process.env.DB_NAME || "schoolgate";
 
 async function run() {
   if (!/^[A-Za-z0-9_]+$/.test(database)) throw new Error("DB_NAME may contain only letters, numbers, and underscores.");
-  const connection = await mysql.createConnection(config);
+  const connection = await mysql.createConnection(getDbConfig({ database: undefined, multipleStatements: true }));
   try {
     await connection.query(`CREATE DATABASE IF NOT EXISTS \`${database}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`);
     await connection.query(`USE \`${database}\``);

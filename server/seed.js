@@ -1,12 +1,13 @@
 // Creates demo schools and logins with properly hashed passwords. Run after schema.sql + seed.sql.
 require("dotenv").config();
 const mysql = require("mysql2/promise"), bcrypt = require("bcryptjs");
+const getDbConfig = require("./db-config");
 if (process.env.NODE_ENV === "production") {
   console.error("Demo seeding is disabled in production. Use npm run create-admin for the initial administrator.");
   process.exit(1);
 }
 (async () => {
-  const db = await mysql.createConnection({ host: process.env.DB_HOST || "localhost", port: Number(process.env.DB_PORT || 3306), user: process.env.DB_USER || "root", password: process.env.DB_PASSWORD || "", database: process.env.DB_NAME || "schoolgate" });
+  const db = await mysql.createConnection(getDbConfig());
   const [ro] = await db.query("SELECT id,code FROM roles"); if (!ro.length) { console.error("Run database/seed.sql first."); process.exit(1); }
   const [ex] = await db.query('SELECT 1 FROM platform_users WHERE type="super_admin"'); if (ex.length) { console.log("Already seeded."); process.exit(0); }
   const role = c => ro.find(r => r.code === c).id, yr = new Date().getFullYear();
